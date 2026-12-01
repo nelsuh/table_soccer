@@ -30,6 +30,8 @@ const STR = {
     medium: "Дунд",
     hard: "Хэцүү",
     playVsBot: "БОТТОЙ ТОГЛОХ",
+    matchSearching: s => "🔎 Тоглогч хайж байна… " + s,
+    matchFound: "Тоглогч олдлоо! Холбогдож байна…",
     botName: d => "Бот (" + d + ")",
     selectFormation: "БАЙРЛАЛАА СОНГО",
     attacking: "ДОВТОЛГОО",
@@ -77,6 +79,8 @@ const STR = {
     medium: "Medium",
     hard: "Hard",
     playVsBot: "PLAY VS BOT",
+    matchSearching: s => "🔎 Looking for a player… " + s,
+    matchFound: "Player found! Connecting…",
     botName: d => "Bot (" + d + ")",
     selectFormation: "SELECT YOUR FORMATION",
     attacking: "ATTACKING",
@@ -884,6 +888,8 @@ Usion.init(async function (config) {
     // menu. The chat game-invite path is the only one that goes online.
     botDifficulty = "medium";
     startBotGame();
+    // ...while looking for a real opponent for 10 s in the background.
+    startQuickMatch(config);
   }
 });
 
@@ -940,6 +946,15 @@ function registerNetHandlers() {
 // waiting overlay; onJoined lands right after and the normal flow takes over.
 function onRoomPromoted() {
   if (!botMode && !waitingForOpponent) return; // already in a live online match
+  stopQuickMatch(true); // an invite wins over the stranger queue
+  leaveBotForOnline();
+  showWaiting();
+  registerNetHandlers();
+}
+
+// Tear down the bot round and reset to an empty online pre-match, shared by
+// the Share-button promotion and the quick-match switch.
+function leaveBotForOnline() {
   cancelBotMove();
   pausePhysics();
   clearInterval(tacticTimerInterval);
@@ -966,8 +981,100 @@ function onRoomPromoted() {
   var botOptions = document.querySelector(".bot-options");
   if (botOptions) botOptions.style.display = "none";
   updatePlayerDisplay();
+}
+
+// ── Quick match: 10 s stranger search behind the opening bot match ─────────
+// A solo launch must play instantly (GameTok contract), so the bot match
+// starts at once and the platform queue runs in the background. A human
+// found within QUICK_MATCH_MS replaces the bot; otherwise the bot match just
+// carries on. The server creates the room itself, so join() is admitted.
+const QUICK_MATCH_MS = 10000;
+// After a match, the opponent must actually show up. If their search timed
+// out at the same instant they are already playing their bot: give up and
+// go back to ours rather than sit in an empty room.
+const QUICK_MATCH_JOIN_MS = 7000;
+const matchSearchEl = document.getElementById("matchSearch");
+let quickMatchActive = false;   // queue search running
+let quickMatchRoom = null;      // matched room we are trying to fill
+let quickMatchTick = null;
+let quickMatchJoinTimer = null;
+
+function setMatchSearchText(text) {
+  if (!matchSearchEl) return;
+  matchSearchEl.textContent = text || "";
+  matchSearchEl.hidden = !text;
+}
+
+function startQuickMatch(config) {
+  if (quickMatchActive || quickMatchRoom) return;
+  var mm = window.Usion && Usion.matchmaking;
+  if (!mm || typeof mm.find !== "function" || !config || !config.userId) return;
+  quickMatchActive = true;
+  var secs = Math.ceil(QUICK_MATCH_MS / 1000);
+  setMatchSearchText(t("matchSearching", secs));
+  quickMatchTick = setInterval(function () {
+    secs = Math.max(0, secs - 1);
+    if (quickMatchActive) setMatchSearchText(t("matchSearching", secs));
+  }, 1000);
+  mm.find(config.serviceId, { size: 2, timeout: QUICK_MATCH_MS }).then(function (match) {
+    if (!quickMatchActive) return; // cancelled meanwhile (e.g. Share promotion)
+    stopQuickMatch(false);
+    if (!botMode || !match || !match.roomId) return;
+    joinQuickMatch(match);
+  }).catch(function () {
+    // MATCH_TIMEOUT (nobody came), CANCELLED, or a network error: keep the bot.
+    stopQuickMatch(false);
+  });
+}
+
+function stopQuickMatch(cancelQueue) {
+  var wasActive = quickMatchActive;
+  quickMatchActive = false;
+  clearInterval(quickMatchTick);
+  quickMatchTick = null;
+  setMatchSearchText("");
+  if (cancelQueue && wasActive) {
+    try { Usion.matchmaking.cancel().catch(function () {}); } catch (_) {}
+  }
+}
+
+async function joinQuickMatch(match) {
+  quickMatchRoom = match.roomId;
+  leaveBotForOnline();
+  if (Array.isArray(match.players) && match.players.length) players = match.players.slice();
+  var waitingText = document.getElementById("waitingText");
+  if (waitingText) waitingText.textContent = t("matchFound");
   showWaiting();
   registerNetHandlers();
+  quickMatchJoinTimer = setTimeout(abandonQuickMatch, QUICK_MATCH_JOIN_MS);
+  try {
+    await Usion.game.connect();
+    await Usion.game.join(match.roomId);
+  } catch (err) {
+    console.warn("Quick match join failed:", err);
+    abandonQuickMatch();
+  }
+}
+
+// The match started (startOnlineGame) → the room is real, stop the watchdog.
+function quickMatchFilled() {
+  clearTimeout(quickMatchJoinTimer);
+  quickMatchJoinTimer = null;
+  quickMatchRoom = null;
+}
+
+function abandonQuickMatch() {
+  if (!quickMatchRoom) return;
+  clearTimeout(quickMatchJoinTimer);
+  quickMatchJoinTimer = null;
+  quickMatchRoom = null;
+  if (matchStarted || !waitingForOpponent) return; // they made it after all
+  try { Usion.game.leave(); } catch (_) {}
+  var waitingText = document.getElementById("waitingText");
+  if (waitingText) waitingText.textContent = t("waitingOpponent");
+  var botOptions = document.querySelector(".bot-options");
+  if (botOptions) botOptions.style.display = "";
+  startBotGame();
 }
 
 function onJoined(data) {
@@ -1217,6 +1324,7 @@ function onRematchRequest(data) {
 function onGameRestarted() { if (!isPregamePhase()) resetForRematch(); }
 
 function startOnlineGame() {
+  quickMatchFilled();
   waitingForOpponent = false;
   myPlayer = players.indexOf(myId) + 1;
   updatePlayerDisplay();
