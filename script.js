@@ -218,7 +218,7 @@ const WORLD_CUP_COUNTRIES = [
 ];
 const COUNTRY_CODES = WORLD_CUP_COUNTRIES.map(function (country) { return country.code; });
 const COUNTRY_STORAGE_KEY = "table_soccer:country";
-const DEFAULT_COUNTRY_CODE = "ca";
+const DEFAULT_COUNTRY_CODE = "mn"; // until a player picks one
 const COUNTRY_FLAG_IMAGES = {};
 
 // Fixed logical field size. ALL physics, positions and collisions use these
@@ -357,12 +357,7 @@ let players = [];
 let playerNames = {};
 let playerAvatars = {};
 let playerCountries = {};
-// Every player's own team is Mongolia; there is no country picker any more.
-const MY_COUNTRY_CODE = "mn";
-let selectedCountry = MY_COUNTRY_CODE;
-// The opponent's flag is a random non-Mongolia country, picked per match on
-// this device. Render-only, so the two phones may show different opponents.
-let opponentDisplayCountry = chooseBotCountry();
+let selectedCountry = loadCountryChoice();
 let waitingForOpponent = false;
 let connectedCount = 0;
 let lastSequence = 0;
@@ -448,15 +443,6 @@ function saveCountryChoice(code) {
   try { localStorage.setItem(COUNTRY_STORAGE_KEY, normalizeCountryCode(code)); } catch (_) {}
 }
 
-// What this screen draws: my own team is always Mongolia, the opponent shows
-// their country unless it is Mongolia too, in which case a random one.
-function displayCountryForSeat(seat) {
-  if (!myPlayer) return getCountryForSeat(seat); // spectator: as sent
-  if (seat === myPlayer) return MY_COUNTRY_CODE;
-  var theirs = getCountryForSeat(seat);
-  return theirs === MY_COUNTRY_CODE ? opponentDisplayCountry : theirs;
-}
-
 function getCountryForSeat(seat) {
   var id = players[seat - 1];
   return normalizeCountryCode(id && playerCountries[id]);
@@ -511,14 +497,14 @@ function filterCountries(value) {
 }
 
 function chooseBotCountry() {
-  var choices = COUNTRY_CODES.filter(function (code) { return code !== MY_COUNTRY_CODE; });
+  var choices = COUNTRY_CODES.filter(function (code) { return code !== selectedCountry; });
   return choices[Math.floor(Math.random() * choices.length)] || DEFAULT_COUNTRY_CODE;
 }
 
 if (countryGrid) {
   countryGrid.addEventListener("click", function (event) {
     var option = event.target.closest(".country-option");
-    if (!option || option.hidden || myCountryConfirmed) return;
+    if (!option || option.hidden || (myCountryConfirmed && !soloCountryEdit)) return;
     selectedCountry = normalizeCountryCode(option.dataset.country);
     syncCountryPicker();
     if (countryConfirm) countryConfirm.disabled = false;
@@ -526,6 +512,79 @@ if (countryGrid) {
 }
 if (countrySearch) countrySearch.addEventListener("input", function () { filterCountries(countrySearch.value); });
 if (countryConfirm) countryConfirm.addEventListener("click", confirmCountry);
+
+// ── Solo country change ──────────────────────────────────
+// A solo launch goes straight into the bot match (no picker), so in a bot
+// match your own header flag is a button that opens the picker over the game.
+let soloCountryEdit = false;
+const panelFlagCodes = {};
+
+function updatePanelFlags() {
+  [1, 2].forEach(function (seat) {
+    var btn = document.getElementById("player" + seat + "Flag");
+    if (!btn) return;
+    var id = players[seat - 1];
+    if (!id) { btn.hidden = true; return; }
+    var code = getCountryForSeat(seat);
+    if (panelFlagCodes[seat] !== code) {
+      panelFlagCodes[seat] = code;
+      btn.querySelector("img").src = "assets/flags/" + code + ".svg";
+    }
+    var editable = botMode && id === myId;
+    btn.hidden = false;
+    btn.disabled = !editable;
+    btn.classList.toggle("editable", editable);
+    btn.setAttribute("aria-label", editable ? t("chooseCountry") : "");
+  });
+}
+
+function openSoloCountryPicker() {
+  if (!botMode || gamePhase === "ended") return;
+  soloCountryEdit = true;
+  var step = document.getElementById("countryStep");
+  if (step) step.style.display = "none";
+  countryOverlay.classList.add("show");
+  countryOverlay.setAttribute("aria-hidden", "false");
+  countryConfirm.textContent = t("confirmCountry");
+  countryConfirm.disabled = false;
+  if (countrySearch) { countrySearch.value = ""; countrySearch.disabled = false; }
+  filterCountries("");
+  syncCountryPicker();
+}
+
+function closeSoloCountryPicker() {
+  soloCountryEdit = false;
+  var step = document.getElementById("countryStep");
+  if (step) step.style.display = "";
+  countryOverlay.classList.remove("show");
+  countryOverlay.setAttribute("aria-hidden", "true");
+}
+
+function finishSoloCountry() {
+  selectedCountry = normalizeCountryCode(selectedCountry);
+  saveCountryChoice(selectedCountry);
+  if (myId) playerCountries[myId] = selectedCountry;
+  // Never let the bot wear the same flag as you.
+  if (playerCountries["BOT"] === selectedCountry) playerCountries["BOT"] = chooseBotCountry();
+  closeSoloCountryPicker();
+  updatePanelFlags();
+  render();
+}
+
+[1, 2].forEach(function (seat) {
+  var btn = document.getElementById("player" + seat + "Flag");
+  if (btn) btn.addEventListener("click", function (event) {
+    event.stopPropagation();
+    if (botMode && players[seat - 1] === myId) openSoloCountryPicker();
+  });
+});
+// Tapping the dim backdrop closes a solo change without picking.
+if (countryOverlay) countryOverlay.addEventListener("click", function (event) {
+  if (soloCountryEdit && event.target === countryOverlay) {
+    selectedCountry = loadCountryChoice();
+    closeSoloCountryPicker();
+  }
+});
 
 // Cosmetic realtime messages: never stored and never involved in match state.
 let chatOpen = false;
@@ -955,6 +1014,7 @@ function onRoomPromoted() {
 // Tear down the bot round and reset to an empty online pre-match, shared by
 // the Share-button promotion and the quick-match switch.
 function leaveBotForOnline() {
+  if (soloCountryEdit) closeSoloCountryPicker(); // a human was found mid-pick
   cancelBotMove();
   pausePhysics();
   clearInterval(tacticTimerInterval);
@@ -1335,6 +1395,7 @@ function startOnlineGame() {
 
 // ── Player Display ───────────────────────────────────────
 function updatePlayerDisplay() {
+  updatePanelFlags();
   setPlayerPanel(player1Name, player1Avatar, players[0], 1, P1_HUE);
   setPlayerPanel(player2Name, player2Avatar, players[1], 2, P2_HUE);
 }
@@ -1523,16 +1584,7 @@ function confirmTactics() {
 }
 
 function showCountrySelection() {
-  gamePhase = "country";
-  // No picker: confirm Mongolia straight away. The formation overlay stays up
-  // with a waiting label until the opponent is ready (tryStartMatch hides it).
-  selectedCountry = MY_COUNTRY_CODE;
-  tacticConfirm.textContent = t("waitingOppConfirm");
-  tacticConfirm.disabled = true;
-  confirmCountry();
-}
-
-function showCountryPicker() {
+  if (soloCountryEdit) closeSoloCountryPicker();
   gamePhase = "country";
   tacticOverlay.classList.remove("show");
   countryOverlay.classList.add("show");
@@ -1548,9 +1600,11 @@ function showCountryPicker() {
 }
 
 function confirmCountry() {
+  if (soloCountryEdit) { finishSoloCountry(); return; }
   if (myCountryConfirmed) return;
-  selectedCountry = MY_COUNTRY_CODE;
+  selectedCountry = normalizeCountryCode(selectedCountry);
   playerCountries[myId] = selectedCountry;
+  saveCountryChoice(selectedCountry);
   myCountryConfirmed = true;
   if (countrySearch) countrySearch.disabled = true;
   countryConfirm.textContent = t("waitingOppConfirm");
@@ -1596,7 +1650,6 @@ function tryStartMatch() {
 // ── Match Init ───────────────────────────────────────────
 function initMatch() {
   matchStarted = true;
-  opponentDisplayCountry = chooseBotCountry();
   statsRecordedThisGame = false; // each match records my outcome exactly once
   score = [0, 0];
   currentTurn = 1;
@@ -1689,6 +1742,7 @@ function setupDisksAndBall() {
 
 // ── Rendering ────────────────────────────────────────────
 function render() {
+  updatePanelFlags(); // cheap: the img src changes only when a country does
   ctx.clearRect(0, 0, fieldW, fieldH);
   ctx.save();
   // Player 1's own team is logically at the top. Flip the view vertically so
@@ -1966,7 +2020,7 @@ function drawDisks() {
 
     // Country-flag skin. It is render-only and never changes the disk object.
     ctx.save();
-    drawCountryFlagDisk(d, displayCountryForSeat(d.player));
+    drawCountryFlagDisk(d, getCountryForSeat(d.player));
     ctx.restore();
   });
 }
