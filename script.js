@@ -353,7 +353,12 @@ let players = [];
 let playerNames = {};
 let playerAvatars = {};
 let playerCountries = {};
-let selectedCountry = loadCountryChoice();
+// Every player's own team is Mongolia; there is no country picker any more.
+const MY_COUNTRY_CODE = "mn";
+let selectedCountry = MY_COUNTRY_CODE;
+// The opponent's flag is a random non-Mongolia country, picked per match on
+// this device. Render-only, so the two phones may show different opponents.
+let opponentDisplayCountry = chooseBotCountry();
 let waitingForOpponent = false;
 let connectedCount = 0;
 let lastSequence = 0;
@@ -439,6 +444,15 @@ function saveCountryChoice(code) {
   try { localStorage.setItem(COUNTRY_STORAGE_KEY, normalizeCountryCode(code)); } catch (_) {}
 }
 
+// What this screen draws: my own team is always Mongolia, the opponent shows
+// their country unless it is Mongolia too, in which case a random one.
+function displayCountryForSeat(seat) {
+  if (!myPlayer) return getCountryForSeat(seat); // spectator: as sent
+  if (seat === myPlayer) return MY_COUNTRY_CODE;
+  var theirs = getCountryForSeat(seat);
+  return theirs === MY_COUNTRY_CODE ? opponentDisplayCountry : theirs;
+}
+
 function getCountryForSeat(seat) {
   var id = players[seat - 1];
   return normalizeCountryCode(id && playerCountries[id]);
@@ -493,7 +507,7 @@ function filterCountries(value) {
 }
 
 function chooseBotCountry() {
-  var choices = COUNTRY_CODES.filter(function (code) { return code !== selectedCountry; });
+  var choices = COUNTRY_CODES.filter(function (code) { return code !== MY_COUNTRY_CODE; });
   return choices[Math.floor(Math.random() * choices.length)] || DEFAULT_COUNTRY_CODE;
 }
 
@@ -1402,6 +1416,16 @@ function confirmTactics() {
 
 function showCountrySelection() {
   gamePhase = "country";
+  // No picker: confirm Mongolia straight away. The formation overlay stays up
+  // with a waiting label until the opponent is ready (tryStartMatch hides it).
+  selectedCountry = MY_COUNTRY_CODE;
+  tacticConfirm.textContent = t("waitingOppConfirm");
+  tacticConfirm.disabled = true;
+  confirmCountry();
+}
+
+function showCountryPicker() {
+  gamePhase = "country";
   tacticOverlay.classList.remove("show");
   countryOverlay.classList.add("show");
   countryOverlay.setAttribute("aria-hidden", "false");
@@ -1417,9 +1441,8 @@ function showCountrySelection() {
 
 function confirmCountry() {
   if (myCountryConfirmed) return;
-  selectedCountry = normalizeCountryCode(selectedCountry);
+  selectedCountry = MY_COUNTRY_CODE;
   playerCountries[myId] = selectedCountry;
-  saveCountryChoice(selectedCountry);
   myCountryConfirmed = true;
   if (countrySearch) countrySearch.disabled = true;
   countryConfirm.textContent = t("waitingOppConfirm");
@@ -1465,6 +1488,7 @@ function tryStartMatch() {
 // ── Match Init ───────────────────────────────────────────
 function initMatch() {
   matchStarted = true;
+  opponentDisplayCountry = chooseBotCountry();
   statsRecordedThisGame = false; // each match records my outcome exactly once
   score = [0, 0];
   currentTurn = 1;
@@ -1834,7 +1858,7 @@ function drawDisks() {
 
     // Country-flag skin. It is render-only and never changes the disk object.
     ctx.save();
-    drawCountryFlagDisk(d, getCountryForSeat(d.player));
+    drawCountryFlagDisk(d, displayCountryForSeat(d.player));
     ctx.restore();
   });
 }
